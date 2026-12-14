@@ -14,6 +14,11 @@ The service-account key lives in `.env` as `FIREBASE_PROJECT_ID`, `FIREBASE_CLIE
 - `http://localhost:8080/?cpId=INT001`: looks up the agent by cpId, greets them by name, skips the mobile step, and fills in zones and segments from `areaOfOperation` and `businessCategory`.
 - `http://localhost:8080/`: the agent enters a mobile number. If it matches `phoneNumber` in `acnAgents`, the form shows "Hi <name>" and fills in the same answers.
 
+## Deploy on Vercel
+
+The repo is set up for Vercel already. `public/index.html` is the page, `api/index.js` runs the API as a function, and `vercel.json` sends `/api/*` to it.
+In Vercel → Project → Settings → Environment Variables, add `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` (mark it Sensitive), `AGENTS_COLLECTION`, `PROJECTS_COLLECTION` and `SHEET_URL`. Then **redeploy**: Vercel only applies changed variables on a new deployment.
+
 ## 1. Connect the Google Sheet
 
 **Option A: direct, no Apps Script (recommended)**
