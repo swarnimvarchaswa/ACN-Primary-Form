@@ -30,13 +30,22 @@ function serviceAccount() {
   }
   throw new Error("Missing Firebase credentials: set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY");
 }
-const SA = serviceAccount();
-if (!SA.private_key.includes("BEGIN PRIVATE KEY")) throw new Error("FIREBASE_PRIVATE_KEY looks wrong (no BEGIN PRIVATE KEY)");
-console.log(`firebase: project=${SA.project_id} email=${SA.client_email}`);
-admin.initializeApp({ credential: admin.credential.cert({ projectId: SA.project_id, clientEmail: SA.client_email, privateKey: SA.private_key }) });
-const db = admin.firestore();
-const agents = db.collection(process.env.AGENTS_COLLECTION || "acnAgents");
-const projectsCol = db.collection(process.env.PROJECTS_COLLECTION || "edgePrimaryProjects");
+// Never crash on bad credentials: keep the error so /api/health can show what's wrong.
+let SA = null, initError = "", agents = null, projectsCol = null;
+try {
+  SA = serviceAccount();
+  if (!String(SA.private_key || "").includes("BEGIN PRIVATE KEY")) throw new Error("FIREBASE_PRIVATE_KEY looks wrong (no BEGIN PRIVATE KEY)");
+  if (!SA.client_email) throw new Error("FIREBASE_CLIENT_EMAIL is missing");
+  console.log(`firebase: project=${SA.project_id} email=${SA.client_email}`);
+  if (!admin.apps.length)
+    admin.initializeApp({ credential: admin.credential.cert({ projectId: SA.project_id, clientEmail: SA.client_email, privateKey: SA.private_key }) });
+  const db = admin.firestore();
+  agents = db.collection(process.env.AGENTS_COLLECTION || "acnAgents");
+  projectsCol = db.collection(process.env.PROJECTS_COLLECTION || "edgePrimaryProjects");
+} catch (e) {
+  initError = e.message;
+  console.error("FIREBASE SETUP ERROR:", initError);
+}
 
 // ---- map Firestore values → form options ----
 const ZONES = ["North", "South", "East", "West", "Central"];
@@ -137,6 +146,31 @@ app.use((req, _res, next) => {
 app.set("trust proxy", 1); // real visitor IP behind Render/Railway proxy (for rate limits)
 app.use(express.json({ limit: "32kb" }));
 
+// Setup check — shows which settings are present (never their values) and any error.
+app.get("/api/health", async (_req, res) => {
+  const e = process.env, key = String(e.FIREBASE_PRIVATE_KEY || "");
+  const out = {
+    ok: !initError,
+    error: initError || null,
+    env: {
+      FIREBASE_PROJECT_ID: !!e.FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL: !!e.FIREBASE_CLIENT_EMAIL,
+      FIREBASE_PRIVATE_KEY: key ? { set: true, length: key.length, hasBegin: key.includes("BEGIN PRIVATE KEY"),
+        hasEnd: key.includes("END PRIVATE KEY"), startsWithQuote: /^['"]/.test(key.trim()) } : false,
+      FIREBASE_SERVICE_ACCOUNT: !!e.FIREBASE_SERVICE_ACCOUNT, SHEET_URL: !!e.SHEET_URL,
+      AGENTS_COLLECTION: e.AGENTS_COLLECTION || "(default acnAgents)", PROJECTS_COLLECTION: e.PROJECTS_COLLECTION || "(default edgePrimaryProjects)",
+    },
+  };
+  if (!initError) {
+    try { out.firestore = (await agents.limit(1).get()).size === 1 ? "connected" : "connected (empty)"; }
+    catch (err) { out.ok = false; out.firestore = "FAILED: " + err.message; }
+  }
+  res.status(out.ok ? 200 : 500).json(out);
+});
+
+// Any other API call with broken credentials → clear JSON error instead of a crash.
+app.use("/api", (req, res, next) => initError && req.path !== "/health"
+  ? res.status(500).json({ found: false, projects: [], error: "Server setup error — open /api/health" }) : next());
+
 // Whole list once (≈1,250 projects) so the browser can search instantly as the agent types.
 app.get("/api/projects/all", async (req, res) => {
   try {
@@ -188,7 +222,7 @@ const LAST_COL = String.fromCharCode(64 + SHEET_COLS.length);
 let sheetsAuth = null, tabReady = false, sheetQueue = Promise.resolve();
 async function sheetsApi(pathAndQuery, opts = {}) {
   if (!sheetsAuth) {
-    const sa = SA;
+    const sa = SA || {};
     sheetsAuth = new JWT({ email: sa.client_email, key: sa.private_key, scopes: ["https://www.googleapis.com/auth/spreadsheets"] });
   }
   const { token } = await sheetsAuth.getAccessToken();
