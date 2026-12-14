@@ -140,8 +140,7 @@ const STEPS = [
     options: ["North Bangalore", "South Bangalore", "East Bangalore", "West Bangalore", "Central Bangalore"] },
   { id: "segments", type: "multi", key: "segments", required: true, title: "Which segments do you work in?",
     options: ["Primary", "Resale", "Rental"] },
-  { id: "projects", type: "search", key: "projects", title: "Which projects are you currently working on?",
-    when: s => s.segments.includes("Primary") },
+  { id: "projects", type: "search", key: "projects", title: "Which projects are you currently working on?" },
   { id: "channels", type: "multi", key: "channels", exclusive: NO_MKT, title: "Which marketing channels do you use?",
     options: ["Property platforms (MagicBricks, 99acres)", "Google Ads", "Meta Ads (Facebook / Instagram)", "Organic social media", NO_MKT, "Others"] },
   { id: "management", type: "single", key: "management", title: "Who handles your marketing?", when: marketingActive,
@@ -175,14 +174,14 @@ if (params.get("mobile") && !state.mobile) state.mobile = params.get("mobile").r
 
 /* ===================== SAVE (every change → server → data file + Google Sheet) ===================== */
 function payload() {
-  const s = state, active = marketingActive(s), primary = s.segments.includes("Primary");
+  const s = state, active = marketingActive(s);
   const oth = (key, v) => v === "Others" && s.other[key] ? `Others: ${s.other[key]}` : v;
   return {
     sessionId: s.sessionId, cpId: s.cpId || s.linkCpId, agentName: s.agentName, status: s.status, lastStep: s.step,
     startedAt: s.startedAt, updatedAt: new Date().toISOString(),
     mobile: s.mobile ? "+91 " + s.mobile : "",
     zones: s.zones.join(", "), segments: s.segments.join(", "),
-    projects: primary ? s.projects.join(", ") : "",
+    projects: s.projects.join(", "),
     channels: s.channels.map(v => oth("channels", v)).join(", "),
     management: active ? oth("management", s.management) : "",
     spend: active ? s.spend : "",
