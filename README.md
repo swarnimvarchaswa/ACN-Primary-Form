@@ -9,7 +9,7 @@ npm install
 npm start          # → http://localhost:8080
 ```
 
-The service-account key lives in `.env` (`FIREBASE_SERVICE_ACCOUNT`). Never commit `.env` and never put the key in `index.html`.
+The service-account key lives in `.env` as `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` (see `.env.example`). Never commit `.env` and never put the key in `index.html`.
 
 - `http://localhost:8080/?cpId=INT001`: looks up the agent by cpId, greets them by name, skips the mobile step, and fills in zones and segments from `areaOfOperation` and `businessCategory`.
 - `http://localhost:8080/`: the agent enters a mobile number. If it matches `phoneNumber` in `acnAgents`, the form shows "Hi <name>" and fills in the same answers.

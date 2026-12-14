@@ -11,7 +11,29 @@ const { JWT } = createRequire(import.meta.url)("google-auth-library");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 try { process.loadEnvFile(); } catch {} // local .env if present; on a host, env vars come from its dashboard
-admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
+// ---- Credentials ----
+// Preferred: three separate env vars (easy to paste into Render/Railway):
+//   FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY
+// Fallback: the whole JSON in FIREBASE_SERVICE_ACCOUNT (with or without surrounding quotes).
+const unquote = (v) => String(v || "").trim().replace(/^(['"])([\s\S]*)\1$/, "$2");
+const fixKey = (k) => unquote(k).replace(/\\n/g, "\n"); // literal "\n" → real newline
+function serviceAccount() {
+  const e = process.env;
+  if (e.FIREBASE_PRIVATE_KEY && e.FIREBASE_CLIENT_EMAIL) {
+    return { project_id: unquote(e.FIREBASE_PROJECT_ID), client_email: unquote(e.FIREBASE_CLIENT_EMAIL), private_key: fixKey(e.FIREBASE_PRIVATE_KEY) };
+  }
+  if (e.FIREBASE_SERVICE_ACCOUNT) {
+    try {
+      const j = JSON.parse(unquote(e.FIREBASE_SERVICE_ACCOUNT));
+      return { ...j, private_key: fixKey(j.private_key) };
+    } catch (err) { throw new Error("FIREBASE_SERVICE_ACCOUNT is not valid JSON: " + err.message); }
+  }
+  throw new Error("Missing Firebase credentials: set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY");
+}
+const SA = serviceAccount();
+if (!SA.private_key.includes("BEGIN PRIVATE KEY")) throw new Error("FIREBASE_PRIVATE_KEY looks wrong (no BEGIN PRIVATE KEY)");
+console.log(`firebase: project=${SA.project_id} email=${SA.client_email}`);
+admin.initializeApp({ credential: admin.credential.cert({ projectId: SA.project_id, clientEmail: SA.client_email, privateKey: SA.private_key }) });
 const db = admin.firestore();
 const agents = db.collection(process.env.AGENTS_COLLECTION || "acnAgents");
 const projectsCol = db.collection(process.env.PROJECTS_COLLECTION || "edgePrimaryProjects");
@@ -156,7 +178,7 @@ const LAST_COL = String.fromCharCode(64 + SHEET_COLS.length);
 let sheetsAuth = null, tabReady = false, sheetQueue = Promise.resolve();
 async function sheetsApi(pathAndQuery, opts = {}) {
   if (!sheetsAuth) {
-    const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+    const sa = SA;
     sheetsAuth = new JWT({ email: sa.client_email, key: sa.private_key, scopes: ["https://www.googleapis.com/auth/spreadsheets"] });
   }
   const { token } = await sheetsAuth.getAccessToken();
