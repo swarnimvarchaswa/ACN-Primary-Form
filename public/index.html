@@ -150,8 +150,10 @@ const STEPS = [
     options: ["Self", "In-house team", "Agency", "Others"] },
   { id: "spend", type: "single", key: "spend", title: "What is your approximate monthly marketing spend?", when: marketingActive,
     options: ["No marketing spend", "Below ₹50K", "₹50K – ₹1L", "₹1L – ₹2L", "₹2L – ₹5L", "₹5L+"] },
-  { id: "crm", type: "single", key: "crm", title: "Which CRM do you currently use?", cta: "Submit",
+  { id: "crm", type: "single", key: "crm", title: "Which CRM do you currently use?",
     options: ["LeadRat", "Sell.Do", "LeadSquared", "Zoho CRM", "Excel / Google Sheets", "No CRM", "Others"] },
+  { id: "aware", type: "single", key: "acnPrimaryAware", title: "Are you aware of ACN Primary?", cta: "Submit",
+    options: ["Yes", "No"] },
   { id: "done" }
 ];
 
@@ -166,7 +168,7 @@ const urlCpId = (params.get("cpId") || params.get("cpid") || "").trim().toUpperC
 const blank = () => ({
   sessionId: uid(), startedAt: new Date().toISOString(), status: "in_progress", step: urlCpId ? "zones" : "mobile", history: [], // cpId link → straight to zones
   source: params.get("utm_source") || params.get("src") || "",
-  mobile: "", zones: [], segments: [], projects: [], channels: [], management: "", spend: "", crm: "",
+  mobile: "", zones: [], segments: [], projects: [], channels: [], management: "", spend: "", crm: "", acnPrimaryAware: "",
   other: { channels: "", management: "", crm: "" }, skipped: [],
   linkCpId: urlCpId, cpId: "", agentName: ""
 });
@@ -189,6 +191,7 @@ function payload() {
     management: active ? oth("management", s.management) : "",
     spend: active ? s.spend : "",
     crm: oth("crm", s.crm),
+    acnPrimaryAware: s.acnPrimaryAware || "",
     skipped: s.skipped.join(", "), source: s.source, userAgent: navigator.userAgent
   };
 }

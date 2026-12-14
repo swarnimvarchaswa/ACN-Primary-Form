@@ -212,7 +212,7 @@ const SHEET_COLS = [
   ["savedAt", "Last Updated"], ["status", "Status"], ["cpId", "CP ID"], ["agentName", "Agent Name"], ["mobile", "Mobile"],
   ["zones", "Operating Zones"], ["segments", "Business Segments"], ["projects", "Active Projects"],
   ["channels", "Marketing Channels"], ["management", "Marketing Managed By"], ["spend", "Monthly Marketing Spend"],
-  ["crm", "CRM"], ["skipped", "Skipped Questions"], ["lastStep", "Last Step"], ["startedAt", "Started At"],
+  ["crm", "CRM"], ["acnPrimaryAware", "Aware of ACN Primary"], ["skipped", "Skipped Questions"], ["lastStep", "Last Step"], ["startedAt", "Started At"],
   ["source", "Source"], ["sessionId", "Session ID"],
 ];
 const TAB = "Responses";
@@ -261,7 +261,7 @@ app.post("/api/save", async (req, res) => {
   if (!/^[\w-]{8,64}$/.test(String(b.sessionId || ""))) return res.status(400).json({ ok: false });
   const row = {};
   for (const k of ["sessionId","cpId","agentName","status","lastStep","startedAt","updatedAt","mobile","zones","segments",
-                   "projects","channels","management","spend","crm","skipped","source","userAgent"])
+                   "projects","channels","management","spend","crm","acnPrimaryAware","skipped","source","userAgent"])
     row[k] = String(b[k] ?? "").slice(0, 2000);
   row.savedAt = new Date().toISOString();
   row.cpId = row.cpId.toUpperCase();
@@ -313,7 +313,7 @@ app.get("/api/responses.csv", async (req, res) => {
   let all = {};
   try { all = JSON.parse(await fs.readFile(DATA_FILE, "utf8")); } catch {}
   const rows = Object.values(all);
-  const cols = ["startedAt","savedAt","status","cpId","agentName","mobile","zones","segments","projects","channels","management","spend","crm","skipped","lastStep","source","sessionId"];
+  const cols = ["startedAt","savedAt","status","cpId","agentName","mobile","zones","segments","projects","channels","management","spend","crm","acnPrimaryAware","skipped","lastStep","source","sessionId"];
   const cell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
   res.type("text/csv").send([cols.join(","), ...rows.map(r => cols.map(c => cell(r[c])).join(","))].join("\n"));
 });

@@ -32,6 +32,7 @@ const COLUMNS = [
   ['source', 'Source'],
   ['updatedAt', 'Updated At'],
   ['userAgent', 'Device'],
+  ['acnPrimaryAware', 'Aware of ACN Primary'], // added later — kept last so existing columns don't shift
 ];
 
 function doPost(e) {
@@ -42,6 +43,9 @@ function doPost(e) {
     if (!data.sessionId) return json({ ok: false, error: 'missing sessionId' });
 
     const sh = sheet_(RESPONSES, COLUMNS.map(c => c[1]));
+    const headers = COLUMNS.map(c => c[1]);
+    const current = sh.getRange(1, 1, 1, headers.length).getValues()[0];
+    if (current.join('|') !== headers.join('|')) sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
     const row = COLUMNS.map(([key]) => clean_(data[key]));
 
     const last = sh.getLastRow();
