@@ -323,9 +323,16 @@ function renderMobile(screen, def) {
     const num = state.mobile;
     msg.className = "msg muted"; msg.textContent = "Checking…";
     lookupAgent({ phone: num }).then(a => {
-      if (state.step !== "mobile" || state.mobile !== num) return;
-      if (a.found) { applyAgent(a); msg.className = "msg"; msg.innerHTML = `<div class="welcome">Hi ${esc(firstName(a.name))}, good to see you.</div>`; }
-      else msg.textContent = "";
+      if (state.mobile !== num) return; // number changed meanwhile
+      if (a.found) {
+        const zonesWereEmpty = !state.zones.length, segWereEmpty = !state.segments.length;
+        applyAgent(a); save(true);
+        if (state.step !== "mobile") { // agent already pressed Next — still use the result
+          if ((state.step === "zones" && zonesWereEmpty) || (state.step === "segments" && segWereEmpty)) render("none");
+          return;
+        }
+        msg.className = "msg"; msg.innerHTML = `<div class="welcome">Hi ${esc(firstName(a.name))}, good to see you.</div>`;
+      } else if (state.step === "mobile") msg.textContent = "";
       setTimeout(() => { if (state.step === "mobile" && state.mobile === num) next(); }, a.found ? 1000 : 250);
     });
   };
@@ -377,6 +384,25 @@ function renderChoice(screen, def) {
   syncOther();
 }
 
+/* ---- Project list: fetched once, searched in the browser (instant). Falls back to server search if it fails. ---- */
+let PROJECTS = null, projectsLoading = null;
+function loadProjects() {
+  if (PROJECTS || projectsLoading) return projectsLoading;
+  projectsLoading = fetch("/api/projects/all").then(r => r.json()).then(d => {
+    PROJECTS = (d.projects || []).map(p => ({ ...p, q: `${p.name} ${p.builder} ${p.area}`.toLowerCase() }));
+    if (!PROJECTS.length) PROJECTS = null;
+  }).catch(() => {}).finally(() => { projectsLoading = null; });
+  return projectsLoading;
+}
+function searchLocal(term) {
+  const words = term.toLowerCase().split(/\s+/).filter(Boolean);
+  const first = words[0];
+  return PROJECTS.filter(p => words.every(w => p.q.includes(w)))
+    .sort((a, b) => b.name.toLowerCase().startsWith(first) - a.name.toLowerCase().startsWith(first))
+    .slice(0, 12);
+}
+loadProjects(); // start early, while the agent answers the first questions
+
 /* ---- Projects: type → suggestions from edgePrimaryProjects → add one by one, or add what was typed ---- */
 function renderProjects(screen, def) {
   screen.innerHTML = `
@@ -409,7 +435,9 @@ function renderProjects(screen, def) {
     clearTimeout(timer);
     const term = q.value.trim();
     if (!term) { results = []; drawSuggest(); return; }
+    if (PROJECTS) { results = searchLocal(term); drawSuggest(); return; }
     drawSuggest(); // "Add" row shows immediately
+    loadProjects();
     timer = setTimeout(() => {
       if (ctrl) ctrl.abort();
       ctrl = new AbortController();

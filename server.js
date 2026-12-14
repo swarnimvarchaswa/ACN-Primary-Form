@@ -48,12 +48,34 @@ async function findByCpId(cpId) {
   const q = await agents.where("cpId", "==", cpId).limit(1).get();
   return q.empty ? null : q.docs[0];
 }
+// Phone index: last 10 digits → doc id, for all agents. Handles any stored format ("+91 98…", spaces, hidden chars).
+const last10 = (v) => String(v ?? "").replace(/\D/g, "").slice(-10);
+let phoneIndex = { at: 0, map: new Map(), loading: null };
+function loadPhoneIndex() {
+  if (phoneIndex.loading) return phoneIndex.loading;
+  phoneIndex.loading = agents.select("phoneNumber").get().then(snap => {
+    const map = new Map();
+    snap.forEach(d => { const k = last10(d.get("phoneNumber")); if (k.length === 10 && !map.has(k)) map.set(k, d.id); });
+    phoneIndex = { at: Date.now(), map, loading: null };
+    console.log(`phone index: ${map.size} agents`);
+  }).catch(e => { phoneIndex.loading = null; console.error("phone index failed:", e.message); });
+  return phoneIndex.loading;
+}
 async function findByPhone(ten) {
-  for (const v of [`+91${ten}`, ten, `${ten} `, `91${ten}`]) {
-    const q = await agents.where("phoneNumber", "==", v).limit(1).get();
-    if (!q.empty) return q.docs[0];
+  if (!phoneIndex.map.size || Date.now() - phoneIndex.at > 10 * 60_000) {
+    const p = loadPhoneIndex();
+    if (!phoneIndex.map.size) await p; // first time: wait; later: refresh in background
   }
-  return null;
+  let id = phoneIndex.map.get(ten);
+  if (!id) { // maybe a brand-new agent added after the index was built
+    for (const v of [`+91${ten}`, ten]) {
+      const q = await agents.where("phoneNumber", "==", v).limit(1).get();
+      if (!q.empty) { phoneIndex.map.set(ten, q.docs[0].id); return q.docs[0]; }
+    }
+    return null;
+  }
+  const d = await agents.doc(id).get();
+  return d.exists ? d : null;
 }
 
 // ---- basic per-IP rate limit (stops someone scraping names by trying numbers) ----
@@ -82,6 +104,15 @@ async function allProjects() {
 const app = express();
 app.set("trust proxy", 1); // real visitor IP behind Render/Railway proxy (for rate limits)
 app.use(express.json({ limit: "32kb" }));
+
+// Whole list once (≈1,250 projects) so the browser can search instantly as the agent types.
+app.get("/api/projects/all", async (req, res) => {
+  try {
+    const list = await allProjects();
+    res.set("Cache-Control", "public, max-age=600");
+    res.json({ projects: list.map(({ name, builder, area }) => ({ name, builder, area })) });
+  } catch (e) { console.error(e); res.status(500).json({ projects: [] }); }
+});
 
 app.get("/api/projects", async (req, res) => {
   if (limited(req.ip, "proj", 240)) return res.status(429).json({ projects: [] });
@@ -169,6 +200,11 @@ app.post("/api/save", async (req, res) => {
     row[k] = String(b[k] ?? "").slice(0, 2000);
   row.savedAt = new Date().toISOString();
   row.cpId = row.cpId.toUpperCase();
+  // No CP ID but a mobile number (agent came without a cpId link) → find the agent by phone here on the server.
+  if (!row.cpId && /^[6-9]\d{9}$/.test(last10(row.mobile))) {
+    const doc = await findByPhone(last10(row.mobile)).catch(() => null);
+    if (doc) row.cpId = String(doc.get("cpId") || doc.id).toUpperCase();
+  }
   const info = await agentContact(row.cpId);
   if (info) {
     if (info.name) row.agentName = info.name;
@@ -226,4 +262,9 @@ app.get("/api/agent", async (req, res) => {
 app.get(["/", "/index.html"], (_, res) => res.sendFile(path.join(__dirname, "index.html")));
 
 const port = process.env.PORT || 8080;
-app.listen(port, () => console.log(`ACN form running → http://localhost:${port}`));
+app.listen(port, () => {
+  console.log(`ACN form running → http://localhost:${port}`);
+  // Warm caches so the first agent doesn't wait.
+  allProjects().then(l => console.log(`projects: ${l.length}`)).catch(e => console.error("projects load failed:", e.message));
+  loadPhoneIndex();
+});
