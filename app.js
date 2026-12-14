@@ -6,8 +6,7 @@ import admin from "firebase-admin";
 import { fileURLToPath } from "url";
 import path from "path";
 import fs from "fs/promises";
-import { createRequire } from "module";
-const { JWT } = createRequire(import.meta.url)("google-auth-library");
+import { JWT } from "google-auth-library";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 try { process.loadEnvFile(); } catch {} // local .env if present; on a host, env vars come from its dashboard
