@@ -1,0 +1,227 @@
+// ACN Agent Profile — tiny server.
+// Serves the form and looks agents up in Firestore (acnAgents) with the service account in .env.
+// The private key never reaches the browser; the API returns only name + prefill fields.
+import express from "express";
+import admin from "firebase-admin";
+import { fileURLToPath } from "url";
+import path from "path";
+import fs from "fs/promises";
+import { createRequire } from "module";
+const { JWT } = createRequire(import.meta.url)("google-auth-library");
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
+const db = admin.firestore();
+const agents = db.collection(process.env.AGENTS_COLLECTION || "acnAgents");
+const projectsCol = db.collection(process.env.PROJECTS_COLLECTION || "edgePrimaryProjects");
+
+// ---- map Firestore values → form options ----
+const ZONES = ["North", "South", "East", "West", "Central"];
+function mapZones(list = []) {
+  const out = new Set();
+  for (const raw of list) {
+    const z = String(raw).toLowerCase().replace(/bangalore|bengaluru/g, "").trim();
+    if (z === "pan") ZONES.forEach(n => out.add(`${n} Bangalore`));
+    const hit = ZONES.find(n => n.toLowerCase() === z);
+    if (hit) out.add(`${hit} Bangalore`);
+  }
+  return [...out];
+}
+const SEGMENTS = { primary: "Primary", resale: "Resale", rental: "Rental" };
+const mapSegments = (list = []) => [...new Set(list.map(s => SEGMENTS[String(s).toLowerCase().trim()]).filter(Boolean))];
+
+function publicAgent(doc) {
+  const a = doc.data();
+  return {
+    found: true,
+    cpId: a.cpId || doc.id,
+    name: String(a.name || "").trim(),
+    zones: mapZones(a.areaOfOperation),
+    segments: mapSegments(a.businessCategory),
+  };
+}
+
+async function findByCpId(cpId) {
+  const d = await agents.doc(cpId).get();
+  if (d.exists) return d;
+  const q = await agents.where("cpId", "==", cpId).limit(1).get();
+  return q.empty ? null : q.docs[0];
+}
+async function findByPhone(ten) {
+  for (const v of [`+91${ten}`, ten, `${ten} `, `91${ten}`]) {
+    const q = await agents.where("phoneNumber", "==", v).limit(1).get();
+    if (!q.empty) return q.docs[0];
+  }
+  return null;
+}
+
+// ---- basic per-IP rate limit (stops someone scraping names by trying numbers) ----
+const hits = new Map();
+function limited(ip, bucket = "agent", max = 20) {
+  const key = bucket + ip, now = Date.now(), win = 60_000;
+  const arr = (hits.get(key) || []).filter(t => now - t < win);
+  arr.push(now); hits.set(key, arr);
+  return arr.length > max;
+}
+
+// ---- projects (edgePrimaryProjects), cached in memory for 10 min ----
+let projectCache = { at: 0, list: [] };
+async function allProjects() {
+  if (Date.now() - projectCache.at < 10 * 60_000 && projectCache.list.length) return projectCache.list;
+  const snap = await projectsCol.select("name", "displayName", "builderName", "micromarket").get();
+  const list = snap.docs.map(d => {
+    const p = d.data(), name = String(p.name || p.displayName || "").trim();
+    return { id: d.id, name, builder: String(p.builderName || "").trim(), area: String(p.micromarket || "").trim(),
+             q: `${name} ${p.builderName || ""} ${p.micromarket || ""}`.toLowerCase() };
+  }).filter(p => p.name).sort((a, b) => a.name.localeCompare(b.name));
+  projectCache = { at: Date.now(), list };
+  return list;
+}
+
+const app = express();
+app.use(express.json({ limit: "32kb" }));
+
+app.get("/api/projects", async (req, res) => {
+  if (limited(req.ip, "proj", 240)) return res.status(429).json({ projects: [] });
+  try {
+    const words = String(req.query.q || "").toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0, 6);
+    if (!words.length) return res.json({ projects: [] });
+    const list = await allProjects();
+    const first = words[0];
+    const hitsList = list.filter(p => words.every(w => p.q.includes(w)))
+      .sort((a, b) => (b.name.toLowerCase().startsWith(first) - a.name.toLowerCase().startsWith(first)))
+      .slice(0, 12).map(({ id, name, builder, area }) => ({ id, name, builder, area }));
+    res.json({ projects: hitsList });
+  } catch (e) { console.error(e); res.status(500).json({ projects: [] }); }
+});
+
+// cpId → { name, mobile } from acnAgents, cached, so every saved row carries the agent's real number + name.
+const agentInfo = new Map();
+async function agentContact(cpId) {
+  if (!cpId) return null;
+  const hit = agentInfo.get(cpId);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit;
+  const doc = await findByCpId(cpId).catch(() => null);
+  const a = doc ? doc.data() : null;
+  const info = { at: Date.now(), name: a ? String(a.name || "").trim() : "", mobile: a ? String(a.phoneNumber || "").trim() : "" };
+  agentInfo.set(cpId, info);
+  return info;
+}
+
+// ---- Google Sheet (direct, via Sheets API with the same service account) ----
+// Needs: Sheets API enabled in the GCP project + the sheet shared (Editor) with the service-account email + SHEET_ID in .env.
+const SHEET_COLS = [
+  ["savedAt", "Last Updated"], ["status", "Status"], ["cpId", "CP ID"], ["agentName", "Agent Name"], ["mobile", "Mobile"],
+  ["zones", "Operating Zones"], ["segments", "Business Segments"], ["projects", "Active Projects"],
+  ["channels", "Marketing Channels"], ["management", "Marketing Managed By"], ["spend", "Monthly Marketing Spend"],
+  ["crm", "CRM"], ["skipped", "Skipped Questions"], ["lastStep", "Last Step"], ["startedAt", "Started At"],
+  ["source", "Source"], ["sessionId", "Session ID"],
+];
+const TAB = "Responses";
+const SID_COL = String.fromCharCode(65 + SHEET_COLS.findIndex(c => c[0] === "sessionId")); // column letter of Session ID
+const LAST_COL = String.fromCharCode(64 + SHEET_COLS.length);
+let sheetsAuth = null, tabReady = false, sheetQueue = Promise.resolve();
+async function sheetsApi(pathAndQuery, opts = {}) {
+  if (!sheetsAuth) {
+    const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+    sheetsAuth = new JWT({ email: sa.client_email, key: sa.private_key, scopes: ["https://www.googleapis.com/auth/spreadsheets"] });
+  }
+  const { token } = await sheetsAuth.getAccessToken();
+  const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${process.env.SHEET_ID}${pathAndQuery}`, {
+    ...opts, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Sheets ${r.status}: ${j.error?.message || ""}`);
+  return j;
+}
+async function ensureTab() {
+  if (tabReady) return;
+  const meta = await sheetsApi("?fields=sheets.properties.title");
+  if (!meta.sheets.some(s => s.properties.title === TAB))
+    await sheetsApi(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: [{ addSheet: { properties: { title: TAB, gridProperties: { frozenRowCount: 1 } } } }] }) });
+  await sheetsApi(`/values/${TAB}!A1:${LAST_COL}1?valueInputOption=RAW`, { method: "PUT", body: JSON.stringify({ values: [SHEET_COLS.map(c => c[1])] }) });
+  tabReady = true;
+}
+function syncSheet(row) {
+  // One at a time, so two quick saves can't both append a new row.
+  sheetQueue = sheetQueue.then(async () => {
+    await ensureTab();
+    const ids = (await sheetsApi(`/values/${TAB}!${SID_COL}:${SID_COL}`)).values || [];
+    const i = ids.findIndex(v => v[0] === row.sessionId);
+    const values = [SHEET_COLS.map(([k]) => row[k] ?? "")];
+    if (i > 0) await sheetsApi(`/values/${TAB}!A${i + 1}:${LAST_COL}${i + 1}?valueInputOption=RAW`, { method: "PUT", body: JSON.stringify({ values }) });
+    else await sheetsApi(`/values/${TAB}!A:${LAST_COL}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: "POST", body: JSON.stringify({ values }) });
+  }).catch(e => console.error("sheet sync failed:", e.message));
+}
+
+// ---- save responses: upsert into data/responses.json and forward to Google Sheet (SHEET_URL) ----
+const DATA_FILE = path.join(__dirname, "data", "responses.json");
+let writing = Promise.resolve();
+const sheetTimers = new Map();
+app.post("/api/save", async (req, res) => {
+  if (limited(req.ip, "save", 300)) return res.status(429).json({ ok: false });
+  const b = req.body || {};
+  if (!/^[\w-]{8,64}$/.test(String(b.sessionId || ""))) return res.status(400).json({ ok: false });
+  const row = {};
+  for (const k of ["sessionId","cpId","agentName","status","lastStep","startedAt","updatedAt","mobile","zones","segments",
+                   "projects","channels","management","spend","crm","skipped","source","userAgent"])
+    row[k] = String(b[k] ?? "").slice(0, 2000);
+  row.savedAt = new Date().toISOString();
+  row.cpId = row.cpId.toUpperCase();
+  const info = await agentContact(row.cpId);
+  if (info) {
+    if (info.name) row.agentName = info.name;
+    if (!row.mobile && info.mobile) row.mobile = info.mobile.replace(/^\+91\s*/, "+91 ");
+  }
+  writing = writing.then(async () => {
+    await fs.mkdir(path.dirname(DATA_FILE), { recursive: true });
+    let all = {};
+    try { all = JSON.parse(await fs.readFile(DATA_FILE, "utf8")); } catch {}
+    all[row.sessionId] = { ...(all[row.sessionId] || {}), ...row, startedAt: all[row.sessionId]?.startedAt || row.startedAt };
+    await fs.writeFile(DATA_FILE + ".tmp", JSON.stringify(all, null, 2));
+    await fs.rename(DATA_FILE + ".tmp", DATA_FILE);
+  }).catch(e => console.error("save failed", e));
+  // Debounced per session so rapid taps don't flood the sheet. SHEET_ID (direct) or SHEET_URL (Apps Script).
+  if (process.env.SHEET_ID || process.env.SHEET_URL) {
+    clearTimeout(sheetTimers.get(row.sessionId));
+    sheetTimers.set(row.sessionId, setTimeout(() => {
+      sheetTimers.delete(row.sessionId);
+      if (process.env.SHEET_ID) syncSheet(row);
+      else fetch(process.env.SHEET_URL, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(row) })
+        .catch(e => console.error("sheet sync failed", e.message));
+    }, row.status === "completed" ? 0 : 1500));
+  }
+  res.json({ ok: true });
+});
+
+// Responses as CSV (localhost only) — quick way to see data before the sheet is connected.
+app.get("/api/responses.csv", async (req, res) => {
+  const ip = req.ip || "";
+  if (!/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ip)) return res.status(403).end();
+  let all = {};
+  try { all = JSON.parse(await fs.readFile(DATA_FILE, "utf8")); } catch {}
+  const rows = Object.values(all);
+  const cols = ["startedAt","savedAt","status","cpId","agentName","mobile","zones","segments","projects","channels","management","spend","crm","skipped","lastStep","source","sessionId"];
+  const cell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  res.type("text/csv").send([cols.join(","), ...rows.map(r => cols.map(c => cell(r[c])).join(","))].join("\n"));
+});
+
+app.get("/api/agent", async (req, res) => {
+  if (limited(req.ip)) return res.status(429).json({ found: false, error: "Too many requests" });
+  try {
+    const cpId = String(req.query.cpId || "").trim().toUpperCase();
+    const phone = String(req.query.phone || "").replace(/\D/g, "").slice(-10);
+    let doc = null;
+    if (cpId && /^[A-Z0-9]{3,20}$/.test(cpId)) doc = await findByCpId(cpId);
+    else if (/^[6-9]\d{9}$/.test(phone)) doc = await findByPhone(phone);
+    res.json(doc ? publicAgent(doc) : { found: false });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ found: false, error: "lookup failed" });
+  }
+});
+
+// Serve only the form — never the folder (it contains .env).
+app.get(["/", "/index.html"], (_, res) => res.sendFile(path.join(__dirname, "index.html")));
+
+const port = process.env.PORT || 8080;
+app.listen(port, () => console.log(`ACN form running → http://localhost:${port}`));
