@@ -10,6 +10,7 @@ import { createRequire } from "module";
 const { JWT } = createRequire(import.meta.url)("google-auth-library");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+try { process.loadEnvFile(); } catch {} // local .env if present; on a host, env vars come from its dashboard
 admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
 const db = admin.firestore();
 const agents = db.collection(process.env.AGENTS_COLLECTION || "acnAgents");
@@ -79,6 +80,7 @@ async function allProjects() {
 }
 
 const app = express();
+app.set("trust proxy", 1); // real visitor IP behind Render/Railway proxy (for rate limits)
 app.use(express.json({ limit: "32kb" }));
 
 app.get("/api/projects", async (req, res) => {

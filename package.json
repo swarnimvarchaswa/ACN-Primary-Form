@@ -2,6 +2,15 @@
   "name": "acn-agent-profile",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node --env-file=.env server.js" },
-  "dependencies": { "express": "^4.21.0", "firebase-admin": "^13.0.0" }
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.0",
+    "firebase-admin": "^13.0.0",
+    "google-auth-library": "^11.4.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
 }
