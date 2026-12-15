@@ -142,7 +142,6 @@ const STEPS = [
     all: "All", options: ["North Bangalore", "South Bangalore", "East Bangalore", "West Bangalore", "Central Bangalore", "All"] },
   { id: "segments", type: "multi", key: "segments", required: true, title: "Which segments do you work in?",
     options: ["Primary", "Resale", "Rental"] },
-  { id: "projects", type: "search", key: "projects", title: "Which projects are you currently working on?" },
   { id: "channels", type: "multi", key: "channels", exclusive: NO_MKT, title: "Which marketing channels do you use?",
     note: ["For Primary projects only", "Select the channels you use to market your Primary projects."],
     options: ["Property platforms (MagicBricks, 99acres)", "Google Ads", "Meta Ads (Facebook / Instagram)", "Organic social media", NO_MKT, "Others"] },
@@ -152,8 +151,11 @@ const STEPS = [
     options: ["No marketing spend", "Below ₹50K", "₹50K – ₹1L", "₹1L – ₹2L", "₹2L – ₹5L", "₹5L+"] },
   { id: "crm", type: "single", key: "crm", title: "Which CRM do you currently use?",
     options: ["LeadRat", "Sell.Do", "LeadSquared", "Zoho CRM", "Excel / Google Sheets", "No CRM", "Others"] },
-  { id: "aware", type: "single", key: "acnPrimaryAware", title: "Are you aware of ACN Primary?", cta: "Submit",
+  { id: "aware", type: "single", key: "acnPrimaryAware", title: "Are you aware of ACN Primary?",
     options: ["Yes", "No"] },
+  // Last on purpose: agents dropped off here most, so every other answer is saved before it.
+  { id: "projects", type: "search", key: "projects", title: "Which projects are you currently working on?",
+    when: s => s.segments.includes("Primary") },
   { id: "done" }
 ];
 
@@ -186,7 +188,7 @@ function payload() {
     startedAt: s.startedAt, updatedAt: new Date().toISOString(),
     mobile: s.mobile ? "+91 " + s.mobile : "",
     zones: s.zones.join(", "), segments: s.segments.join(", "),
-    projects: s.projects.join(", "),
+    projects: s.segments.includes("Primary") ? s.projects.join(", ") : "",
     channels: s.channels.map(v => oth("channels", v)).join(", "),
     management: active ? oth("management", s.management) : "",
     spend: active ? s.spend : "",
@@ -282,7 +284,7 @@ function navFooter(def, canNext) {
   $("#foot").innerHTML = `
     <div class="nav">
       <button class="btn btn-prev" id="prev" ${state.history.length ? "" : "disabled"}>Previous</button>
-      <button class="btn btn-next" id="next" ${canNext ? "" : "disabled"}>${def.cta || "Next"}</button>
+      <button class="btn btn-next" id="next" ${canNext ? "" : "disabled"}>${nextId(def.id) === "done" ? "Submit" : "Next"}</button>
     </div>`;
   $("#prev").onclick = back;
   $("#next").onclick = next;
